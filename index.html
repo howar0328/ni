@@ -1,651 +1,593 @@
-<!DOCTYPE html>
-<html lang="zh-Hant-TW">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="國軍MDM" />
-  <link rel="manifest" href="manifest.json" />
-  <title>國軍 MDM</title>
-  <style>
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    html, body {
-      margin: 0; padding: 0; width: 100%; height: 100%;
-      overflow: hidden; background: #000;
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Helvetica Neue", sans-serif;
-    }
+import SwiftUI
+import UIKit
+import Combine
 
-    .app-root { position: relative; width: 100%; height: 100%; overflow: hidden; }
+// MARK: - 資料模型
+struct LogEntry: Identifiable {
+    let id = UUID()
+    let category: String
+    let title: String
+    let date: Date
+}
 
-    /* 側邊滑出選單 */
-    .side-menu {
-      position: absolute; top: 0; left: 0; width: 88%; height: 100%;
-      background: #fff; z-index: 10; overflow-y: auto;
-      transform: translateX(-100%); transition: transform 0.25s ease;
-      box-shadow: 2px 0 14px rgba(0,0,0,0.35);
-      padding-bottom: calc(env(safe-area-inset-bottom) + 24px);
+// MARK: - 主畫面
+struct ContentView: View {
+    @State private var showMenu = false
+    @State private var currentPage: AppPage = .home
+    
+    // 時間狀態
+    @State private var now = Date()
+    @State private var lockDate = Date()
+    @State private var startDate = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+    @State private var endDate = Date()
+    
+    // 查詢狀態
+    @State private var selectedCategory = "全部"
+    @State private var showCategorySheet = false
+    @State private var manualLogs: [LogEntry] = []
+    @State private var queryResults: [LogEntry] = []
+    
+    // 底部滾輪彈窗狀態
+    @State private var activePicker: PickerTarget? = nil
+    @State private var tempPickerDate = Date()
+    
+    // 自動吸色結果（僅保留綠底）
+    @State private var sampledGreen: Color = Color(red: 51/255, green: 208/255, blue: 51/255)
+    
+    let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    
+    enum AppPage { case home, query }
+    enum PickerTarget: Identifiable {
+        case lock, start, end
+        var id: Int { hashValue }
     }
-    .side-menu.open { transform: translateX(0); }
-    .menu-backdrop {
-      position: absolute; inset: 0; background: rgba(0,0,0,0.35);
-      z-index: 9; display: none;
-    }
-    .menu-backdrop.open { display: block; }
-    .menu-header {
-      background: #243b4d; color: #b8b8b8; font-size: 19px; font-weight: 700;
-      padding: calc(env(safe-area-inset-top) + 18px) 18px 14px 18px;
-      cursor: default;
-    }
-    .menu-section {
-      background: #334a5e; color: #fff; font-size: 17px; font-weight: 500;
-      padding: 11px 18px;
-    }
-    .menu-item {
-      padding: 14px 22px; font-size: 17px; color: #111;
-      border-bottom: 1px solid #e6e6e6; background: #fff;
-    }
-    .menu-item.disabled { color: #a6a6a6; }
-
-    /* 主畫面 */
-    .page { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
-    .page.active { display: flex; flex-direction: column; }
-
-    .home-page { background: #000; align-items: center; justify-content: center; }
-
-    .home-stage {
-      position: relative; width: 100%; height: 100%;
-      display: flex; align-items: center; justify-content: center;
-      background: #000;
-    }
-    .home-img-wrap {
-      position: relative; width: 100%; max-height: 100%;
-      aspect-ratio: 9 / 19.5; display: flex; align-items: center; justify-content: center;
-    }
-    .home-img-wrap img {
-      width: 100%; height: 100%; object-fit: contain; display: block;
-    }
-
-    /* 透明熱區與動態時間遮罩（載入後將由 JS 自動吸取底圖像素顏色覆蓋） */
-    .hotspot { position: absolute; background: transparent; }
-    .hs-menu { top: 2.5%; left: 1%; width: 18%; height: 8%; }
-    .hs-lock { top: 49.5%; left: 8%; width: 84%; height: 6%; }
-    .hs-unlock { top: 57.5%; left: 8%; width: 84%; height: 6%; }
-
-    .clock-overlay {
-      position: absolute; left: 50%; transform: translate(-50%, -50%);
-      width: 82%; text-align: center;
-      font-weight: 700; color: #000; font-variant-numeric: tabular-nums;
-      letter-spacing: -0.5px; line-height: 1.15;
-      background: #33d033; padding: 3px 0;
-    }
-    .home-page.unlocked .clock-overlay { background: #fc2147; top: 45.8%; }
-    .home-page:not(.unlocked) .clock-overlay { top: 45.6%; }
-
-    .lock-time-overlay {
-      position: absolute; top: 88.3%; left: 50%; transform: translate(-50%, -50%);
-      width: 84%; text-align: center;
-      font-size: 16px; color: #000; font-variant-numeric: tabular-nums;
-      background: #33d033; padding: 5px 0;
-      line-height: 1.2;
-    }
-    .home-page.unlocked .lock-time-overlay { display: none; }
-
-    /* 紀錄-查詢頁面 */
-    .query-page { background: #fff; color: #000; }
-    .nav-bar {
-      background: #000; color: #fff;
-      padding: calc(env(safe-area-inset-top) + 6px) 14px 10px;
-      display: flex; align-items: center; justify-content: space-between;
-    }
-    /* 帶有一圈淡半透明圓形的漢堡選單按鈕 */
-    .nav-menu-btn {
-      width: 40px; height: 40px; border-radius: 50%;
-      background: rgba(255, 255, 255, 0.14);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      color: #fff; display: flex; align-items: center; justify-content: center;
-      padding: 0; margin-left: 2px; cursor: pointer;
-    }
-    .nav-title { font-size: 20px; font-weight: 600; flex: 1; text-align: center; margin-right: 42px; }
-
-    .query-form { padding: 14px 18px 10px; border-bottom: 1px solid #e0e0e0; background: #fff; }
-    .form-top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
-    .cat-row { display: flex; align-items: center; gap: 10px; font-size: 18px; }
-    .cat-btn {
-      background: #f5f5f5; color: #147af5; border: none; border-radius: 6px;
-      font-size: 17px; font-weight: 500; width: 110px; height: 40px;
-    }
-    .ver-info { text-align: right; color: #40949e; font-size: 15px; line-height: 1.3; }
-    .date-label { font-size: 16px; margin: 8px 0; color: #333; }
-    .date-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-    .date-row span { width: 38px; text-align: right; font-size: 17px; }
-    .date-input {
-      flex: 1; border: 1px solid #d0d0d0; border-radius: 6px;
-      padding: 9px 10px; font-size: 16px; background: #fff; color: #000;
-      font-variant-numeric: tabular-nums; text-align: left;
-    }
-    .query-btn-row { display: flex; justify-content: flex-end; margin-top: 6px; }
-    .query-submit {
-      width: 106px; height: 42px; background: #fff; color: #147af5;
-      border: 1px solid #ccc; border-radius: 6px; font-size: 17px;
-    }
-
-    .query-list { flex: 1; overflow-y: auto; background: #fff; padding-bottom: 40px; }
-    .log-item { padding: 14px 18px; border-bottom: 1px solid #e0e0e0; }
-    .log-title { color: #c72929; font-size: 17px; margin-bottom: 5px; }
-    .log-meta { color: #000; font-size: 16px; font-variant-numeric: tabular-nums; margin-bottom: 3px; }
-    .empty-msg { padding: 24px; color: #888; font-size: 16px; }
-
-    /* 通用遮罩 */
-    .modal-mask {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.4);
-      z-index: 50; display: none; align-items: center; justify-content: center;
-    }
-    .modal-mask.open { display: flex; }
-
-    /* 置中分類卡片彈窗 */
-    .cat-modal {
-      width: 310px; max-width: 86%; background: rgba(245,245,245,0.97);
-      border-radius: 32px; padding: 22px 18px;
-      box-shadow: 0 12px 30px rgba(0,0,0,0.22);
-    }
-    .cat-modal-title { font-size: 20px; font-weight: 600; margin: 0 0 6px 8px; }
-    .cat-modal-sub { font-size: 16px; color: #262626; margin: 0 0 14px 8px; }
-    .cat-pill {
-      width: 100%; height: 50px; border-radius: 25px; border: none;
-      background: #e0e0e0; color: #000; font-size: 18px; font-weight: 500;
-      margin-bottom: 10px; display: block;
-    }
-
-    /* 底部四欄 3D 弧形淡出滾輪 */
-    .wheel-mask {
-      position: fixed; inset: 0; background: transparent;
-      z-index: 60; display: none; align-items: flex-end; justify-content: center;
-    }
-    .wheel-mask.open { display: flex; }
-    .wheel-sheet {
-      width: 100%; background: transparent;
-      padding: 0 8px calc(env(safe-area-inset-bottom) + 8px);
-    }
-    .wheel-toolbar {
-      display: flex; justify-content: flex-end; align-items: center;
-      padding: 6px 14px 10px;
-    }
-    .wheel-done {
-      background: none; border: none; color: #007aff;
-      font-size: 17px; font-weight: 600; cursor: pointer; padding: 4px 6px;
-    }
-    .wheel-body {
-      position: relative; height: 216px; display: flex;
-      align-items: center; justify-content: center;
-      background: #eaedf2; border-radius: 16px; overflow: hidden;
-      box-shadow: 0 2px 16px rgba(0,0,0,0.08);
-    }
-    .wheel-body::before,
-    .wheel-body::after {
-      content: ""; position: absolute; left: 0; right: 0; height: 86px;
-      pointer-events: none; z-index: 3;
-    }
-    .wheel-body::before {
-      top: 0;
-      background: linear-gradient(to bottom, rgba(234,237,242,0.96) 0%, rgba(234,237,242,0.75) 55%, rgba(234,237,242,0) 100%);
-    }
-    .wheel-body::after {
-      bottom: 0;
-      background: linear-gradient(to top, rgba(234,237,242,0.96) 0%, rgba(234,237,242,0.75) 55%, rgba(234,237,242,0) 100%);
-    }
-    .wheel-highlight {
-      position: absolute; top: 50%; left: 10px; right: 10px;
-      height: 36px; transform: translateY(-50%);
-      background: rgba(120,120,128,0.12); border-radius: 8px;
-      pointer-events: none; z-index: 1;
-    }
-    .wheel-col {
-      position: relative; z-index: 2;
-      height: 100%; overflow-y: scroll; scroll-snap-type: y mandatory;
-      -webkit-overflow-scrolling: touch; scrollbar-width: none;
-      padding: 90px 0; text-align: center;
-    }
-    .wheel-col::-webkit-scrollbar { display: none; }
-    .wheel-col.col-date { flex: 2.3; }
-    .wheel-col.col-ampm { flex: 0.9; }
-    .wheel-col.col-num { flex: 0.65; }
-    .wheel-item {
-      height: 36px; line-height: 36px; font-size: 20px; color: #111;
-      scroll-snap-align: center; font-variant-numeric: tabular-nums;
-      white-space: nowrap; transition: transform 0.05s linear, opacity 0.05s linear;
-      transform-origin: center center;
-    }
-  </style>
-</head>
-<body>
-  <div class="app-root">
-    <div class="menu-backdrop" id="menuBackdrop" onclick="toggleMenu(false)"></div>
-
-    <nav class="side-menu" id="sideMenu">
-      <div class="menu-header" onclick="goHomeLocked()">國軍MDM</div>
-      <div class="menu-section">上鎖</div>
-      <div class="menu-item" onclick="manualAction(true,'上鎖：常駐營區')">常駐營區</div>
-      <div class="menu-item" onclick="manualAction(true,'上鎖：出差 (WiFi)')">出差 (WiFi)</div>
-      <div class="menu-item" onclick="manualAction(true,'上鎖：出差 (QRCode)')">出差 (QRCode)</div>
-      <div class="menu-item" onclick="manualAction(true,'上鎖：近期到訪營區')">近期到訪營區</div>
-      <div class="menu-item" onclick="manualAction(true,'上鎖：船艦模式')">船艦模式</div>
-      <div class="menu-item" onclick="manualAction(true,'上鎖：任務模式')">任務模式</div>
-      <div class="menu-item disabled">轉換一般營區</div>
-
-      <div class="menu-section">解鎖</div>
-      <div class="menu-item disabled">定點解鎖</div>
-      <div class="menu-item disabled">密碼解鎖</div>
-
-      <div class="menu-section">紀錄</div>
-      <div class="menu-item" onclick="openQueryPage()">查詢</div>
-      <div class="menu-item">上傳 (WiFi)</div>
-
-      <div class="menu-section">註冊與版本檢查更新</div>
-      <div class="menu-item">新版檢查 (WiFi)</div>
-      <div class="menu-item">新版檢查 (民網)</div>
-      <div class="menu-item">版本更新 (民網)</div>
-      <div class="menu-item">更新 MDM 設定 (WiFi)</div>
-      <div class="menu-item">註冊 (WiFi)</div>
-
-      <div class="menu-section">設定</div>
-      <div class="menu-item">上鎖提醒設定</div>
-
-      <div class="menu-section">其它</div>
-      <div class="menu-item">最新消息</div>
-      <div class="menu-item">手機裝置資訊</div>
-      <div class="menu-item">黑名單 APP 查詢</div>
-      <div class="menu-item">定位狀況查詢</div>
-      <div class="menu-item">船艦模式解鎖點列表</div>
-      <div class="menu-item">使用規範</div>
-      <div class="menu-item">隱私權宣告</div>
-      <div class="menu-item">安裝訊息加密軟體</div>
-      <div class="menu-item">疑難雜症</div>
-    </nav>
-
-    <section class="page home-page active" id="homePage">
-      <div class="home-stage">
-        <div class="home-img-wrap" id="imgWrap">
-          <img id="bgImage" src="S__17571848.jpg" alt="MDM" />
-          <div class="hotspot hs-menu" onclick="toggleMenu(true)"></div>
-          <div class="clock-overlay" id="clockText">115/12/22 17:15:00</div>
-          <div class="hotspot hs-lock" onclick="setLockState(true)"></div>
-          <div class="hotspot hs-unlock" onclick="setLockState(false)"></div>
-          <div class="lock-time-overlay" id="lockTimeText" onclick="openWheelPicker('lock')">上鎖時間：115/12/22 17:15:00</div>
-        </div>
-      </div>
-    </section>
-
-    <section class="page query-page" id="queryPage">
-      <div class="nav-bar">
-        <button class="nav-menu-btn" onclick="toggleMenu(true)" aria-label="選單">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
-            <line x1="4" y1="6.5" x2="20" y2="6.5"></line>
-            <line x1="4" y1="12" x2="20" y2="12"></line>
-            <line x1="4" y1="17.5" x2="20" y2="17.5"></line>
-          </svg>
-        </button>
-        <div class="nav-title">紀錄-查詢</div>
-      </div>
-      <div class="query-form">
-        <div class="form-top">
-          <div class="cat-row">
-            <span>分類：</span>
-            <button class="cat-btn" id="catBtn" onclick="openCatModal()">全部</button>
-          </div>
-          <div class="ver-info">iOS:26.7.3<br />MDM:9.1</div>
-        </div>
-        <div class="date-label">請輸入起迄日期查詢：</div>
-        <div class="date-row">
-          <span>起：</span>
-          <input type="text" id="startDate" class="date-input" readonly onclick="openWheelPicker('start')" />
-        </div>
-        <div class="date-row">
-          <span>迄：</span>
-          <input type="text" id="endDate" class="date-input" readonly onclick="openWheelPicker('end')" />
-        </div>
-        <div class="query-btn-row">
-          <button class="query-submit" onclick="performQuery()">查詢</button>
-        </div>
-      </div>
-      <div class="query-list" id="queryList"></div>
-    </section>
-
-    <!-- 置中分類卡片彈窗 -->
-    <div class="modal-mask" id="catModal" onclick="if(event.target===this) closeCatModal()">
-      <div class="cat-modal">
-        <div class="cat-modal-title">提示</div>
-        <div class="cat-modal-sub">請選擇欲查詢類別：</div>
-        <button class="cat-pill" onclick="selectCat('全部')">全部</button>
-        <button class="cat-pill" onclick="selectCat('上鎖')">上鎖</button>
-        <button class="cat-pill" onclick="selectCat('解鎖')">解鎖</button>
-        <button class="cat-pill" onclick="selectCat('提醒注意')">提醒注意</button>
-        <button class="cat-pill" onclick="selectCat('運作狀態')">運作狀態</button>
-        <button class="cat-pill" onclick="closeCatModal()">取 消</button>
-      </div>
-    </div>
-
-    <!-- 底部四欄 3D 弧形滾輪 -->
-    <div class="wheel-mask" id="wheelMask" onclick="if(event.target===this) closeWheelPicker()">
-      <div class="wheel-sheet">
-        <div class="wheel-toolbar">
-          <button class="wheel-done" onclick="confirmWheelPicker()">完成</button>
-        </div>
-        <div class="wheel-body">
-          <div class="wheel-highlight"></div>
-          <div class="wheel-col col-date" id="wDate"></div>
-          <div class="wheel-col col-ampm" id="wAmpm"></div>
-          <div class="wheel-col col-num" id="wHour"></div>
-          <div class="wheel-col col-num" id="wMin"></div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    let isLocked = true;
-    let lockDateObj = new Date();
-    let startDateObj = new Date(Date.now() - 7 * 86400000);
-    let endDateObj = new Date();
-    let selectedCategory = '全部';
-    let activePickerTarget = null;
-    const manualLogs = [];
-
-    const ITEM_H = 36;
-    const wheelDates = [];
-    const weekdays = ['週日','週一','週二','週三','週四','週五','週六'];
-
-    function pad(n) { return String(n).padStart(2, '0'); }
-    function formatROC(d) {
-      const y = d.getFullYear() - 1911;
-      return `${y}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    }
-    function formatLogDate(d) {
-      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    }
-    function formatSlashDate(d) {
-      return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    }
-
-    /* 自動從原圖吸取綠色與紅色底色，徹底消除色差 */
-    function sampleImageColor(imgEl, xRatio, yRatio, targetSelector) {
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = imgEl.naturalWidth;
-        canvas.height = imgEl.naturalHeight;
-        if (!canvas.width || !canvas.height) return;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(imgEl, 0, 0);
-        const px = ctx.getImageData(
-          Math.floor(canvas.width * xRatio),
-          Math.floor(canvas.height * yRatio),
-          1, 1
-        ).data;
-        const color = `rgb(${px[0]}, ${px[1]}, ${px[2]})`;
-        document.querySelectorAll(targetSelector).forEach(el => {
-          el.style.backgroundColor = color;
-        });
-      } catch (e) {}
-    }
-
-    function applyAutoSample() {
-      const bgImg = document.getElementById('bgImage');
-      if (!bgImg || !bgImg.complete || !bgImg.naturalWidth) return;
-      if (isLocked) {
-        sampleImageColor(bgImg, 0.5, 0.40, '.clock-overlay, .lock-time-overlay');
-      } else {
-        sampleImageColor(bgImg, 0.5, 0.40, '.clock-overlay');
-      }
-    }
-
-    function updateClock() {
-      const now = new Date();
-      document.getElementById('clockText').textContent = formatROC(now);
-      const wrap = document.getElementById('imgWrap');
-      if (wrap) {
-        const w = wrap.clientWidth;
-        document.getElementById('clockText').style.fontSize = Math.max(20, Math.floor(w * 0.076)) + 'px';
-        document.getElementById('lockTimeText').style.fontSize = Math.max(13, Math.floor(w * 0.044)) + 'px';
-      }
-    }
-    function updateLockTimeText() {
-      document.getElementById('lockTimeText').textContent = '上鎖時間：' + formatROC(lockDateObj);
-    }
-    function updateQueryInputs() {
-      document.getElementById('startDate').value = formatSlashDate(startDateObj);
-      document.getElementById('endDate').value = formatSlashDate(endDateObj);
-    }
-
-    function toggleMenu(open) {
-      document.getElementById('sideMenu').classList.toggle('open', open);
-      document.getElementById('menuBackdrop').classList.toggle('open', open);
-    }
-    function showPage(id) {
-      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-      document.getElementById(id).classList.add('active');
-    }
-    function setLockState(lock) {
-      if (isLocked === lock) return;
-      isLocked = lock;
-      const home = document.getElementById('homePage');
-      const img = document.getElementById('bgImage');
-      if (lock) {
-        home.classList.remove('unlocked');
-        img.src = 'IMG_7881.jpg';
-        lockDateObj = new Date();
-        updateLockTimeText();
-        manualLogs.push({ category: '上鎖', title: '上鎖：常駐營區', date: new Date() });
-      } else {
-        home.classList.add('unlocked');
-        img.src = 'S__17571845.jpg';
-        manualLogs.push({ category: '解鎖', title: '事件：解鎖成功', date: new Date() });
-      }
-    }
-    function goHomeLocked() {
-      isLocked = true;
-      document.getElementById('homePage').classList.remove('unlocked');
-      document.getElementById('bgImage').src = 'IMG_7881.jpg';
-      showPage('homePage');
-      toggleMenu(false);
-    }
-    function manualAction(lock, title) {
-      setLockState(lock);
-      if (lock) manualLogs[manualLogs.length - 1] = { category: '上鎖', title, date: new Date() };
-      showPage('homePage');
-      toggleMenu(false);
-    }
-    function openQueryPage() { showPage('queryPage'); toggleMenu(false); }
-
-    function openCatModal() { document.getElementById('catModal').classList.add('open'); }
-    function closeCatModal() { document.getElementById('catModal').classList.remove('open'); }
-    function selectCat(cat) {
-      selectedCategory = cat;
-      document.getElementById('catBtn').textContent = cat;
-      closeCatModal();
-    }
-
-    /* 3D 弧形縮小與淡出計算 */
-    function applyWheel3D(col) {
-      const center = col.scrollTop;
-      const items = col.children;
-      for (let i = 0; i < items.length; i++) {
-        const dist = (i * ITEM_H - center) / ITEM_H;
-        const absDist = Math.abs(dist);
-        const scale = Math.max(0.76, 1 - absDist * 0.08);
-        const opacity = Math.max(0.18, 1 - absDist * 0.3);
-        const rotX = Math.max(-55, Math.min(55, dist * -18));
-        items[i].style.transform = `perspective(500px) rotateX(${rotX}deg) scale(${scale})`;
-        items[i].style.opacity = opacity.toFixed(2);
-      }
-    }
-
-    /* 建立底部四欄滾輪選項 */
-    function initWheelColumns() {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const wDate = document.getElementById('wDate');
-      wDate.innerHTML = '';
-      wheelDates.length = 0;
-      for (let i = -90; i <= 30; i++) {
-        const d = new Date(today.getTime() + i * 86400000);
-        wheelDates.push(d);
-        const div = document.createElement('div');
-        div.className = 'wheel-item';
-        div.textContent = i === 0 ? '今天' : `${d.getMonth() + 1}月${d.getDate()}日 ${weekdays[d.getDay()]}`;
-        wDate.appendChild(div);
-      }
-
-      document.getElementById('wAmpm').innerHTML =
-        '<div class="wheel-item">上午</div><div class="wheel-item">下午</div>';
-
-      const wHour = document.getElementById('wHour');
-      wHour.innerHTML = '';
-      for (let h = 1; h <= 12; h++) {
-        const div = document.createElement('div');
-        div.className = 'wheel-item';
-        div.textContent = h;
-        wHour.appendChild(div);
-      }
-
-      const wMin = document.getElementById('wMin');
-      wMin.innerHTML = '';
-      for (let m = 0; m < 60; m++) {
-        const div = document.createElement('div');
-        div.className = 'wheel-item';
-        div.textContent = pad(m);
-        wMin.appendChild(div);
-      }
-
-      ['wDate', 'wAmpm', 'wHour', 'wMin'].forEach(id => {
-        const col = document.getElementById(id);
-        col.addEventListener('scroll', () => applyWheel3D(col), { passive: true });
-      });
-    }
-
-    function openWheelPicker(target) {
-      activePickerTarget = target;
-      const d = target === 'lock' ? lockDateObj : (target === 'start' ? startDateObj : endDateObj);
-      document.getElementById('wheelMask').classList.add('open');
-
-      const dZero = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-      let dateIdx = wheelDates.findIndex(x => x.getTime() === dZero);
-      if (dateIdx < 0) dateIdx = 90;
-
-      const hr24 = d.getHours();
-      const ampmIdx = hr24 >= 12 ? 1 : 0;
-      const hr12 = hr24 % 12 === 0 ? 12 : hr24 % 12;
-      const hrIdx = hr12 - 1;
-      const minIdx = d.getMinutes();
-
-      requestAnimationFrame(() => {
-        const cols = [
-          ['wDate', dateIdx],
-          ['wAmpm', ampmIdx],
-          ['wHour', hrIdx],
-          ['wMin', minIdx]
-        ];
-        cols.forEach(([id, idx]) => {
-          const col = document.getElementById(id);
-          col.scrollTop = idx * ITEM_H;
-          applyWheel3D(col);
-        });
-      });
-    }
-
-    function closeWheelPicker() {
-      document.getElementById('wheelMask').classList.remove('open');
-      activePickerTarget = null;
-    }
-
-    function confirmWheelPicker() {
-      const dateIdx = Math.max(0, Math.min(wheelDates.length - 1, Math.round(document.getElementById('wDate').scrollTop / ITEM_H)));
-      const ampmIdx = Math.max(0, Math.min(1, Math.round(document.getElementById('wAmpm').scrollTop / ITEM_H)));
-      const hrIdx = Math.max(0, Math.min(11, Math.round(document.getElementById('wHour').scrollTop / ITEM_H)));
-      const minIdx = Math.max(0, Math.min(59, Math.round(document.getElementById('wMin').scrollTop / ITEM_H)));
-
-      const baseD = wheelDates[dateIdx];
-      let hr24 = (hrIdx + 1) % 12;
-      if (ampmIdx === 1) hr24 += 12;
-
-      const newDate = new Date(baseD.getFullYear(), baseD.getMonth(), baseD.getDate(), hr24, minIdx, 8);
-      if (activePickerTarget === 'lock') {
-        lockDateObj = newDate;
-        updateLockTimeText();
-      } else if (activePickerTarget === 'start') {
-        startDateObj = newDate;
-        updateQueryInputs();
-      } else if (activePickerTarget === 'end') {
-        endDateObj = newDate;
-        updateQueryInputs();
-      }
-      closeWheelPicker();
-    }
-
-    function performQuery() {
-      const start = startDateObj;
-      const end = endDateObj;
-      let entries = [];
-
-      manualLogs.forEach(log => {
-        if (log.date >= start && log.date <= end) entries.push({ ...log });
-      });
-
-      const cur = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-      const last = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-      while (cur <= last) {
-        const wd = cur.getDay();
-        if (wd === 0) {
-          const lh = 18 + Math.floor(Math.random() * 2);
-          const lm = 5 + Math.floor(Math.random() * 50);
-          const ls = 10 + Math.floor(Math.random() * 48);
-          const lockD = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), lh, lm, ls);
-          if (lockD >= start && lockD <= end) {
-            entries.push({ category: '上鎖', title: '上鎖：常駐營區', date: lockD });
-            const startD = new Date(lockD.getTime() - (10 + Math.floor(Math.random() * 15)) * 1000);
-            entries.push({ category: '運作狀態', title: '事件：MDM已啟動(狀態:未上鎖)', date: startD });
-          }
-        } else if (wd === 5) {
-          const unD = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), 18, 45, 52);
-          if (unD >= start && unD <= end) {
-            entries.push({ category: '解鎖', title: '事件：解鎖成功', date: unD });
-            entries.push({ category: '解鎖', title: '事件：開始解鎖 (快速)', date: new Date(unD.getTime() - 9000) });
-          }
+    
+    var body: some View {
+        GeometryReader { rootGeo in
+            let screenW = rootGeo.size.width
+            
+            ZStack {
+                // 主頁面切換
+                Group {
+                    if currentPage == .home {
+                        homeView
+                    } else {
+                        queryView
+                    }
+                }
+                .zIndex(1)
+                
+                // 側滑選單背景遮罩
+                if showMenu {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                showMenu = false
+                            }
+                        }
+                        .zIndex(2)
+                }
+                
+                // 側邊滑出選單
+                HStack(spacing: 0) {
+                    sideMenuView
+                        .frame(width: screenW * 0.85)
+                        .offset(x: showMenu ? 0 : -screenW * 0.88)
+                        .animation(.easeInOut(duration: 0.25), value: showMenu)
+                    Spacer()
+                }
+                .ignoresSafeArea()
+                .zIndex(3)
+                
+                // 置中分類選擇彈窗
+                if showCategorySheet {
+                    categoryModalView
+                        .zIndex(4)
+                }
+                
+                // iOS 原生底部 3D 弧形滾輪彈窗
+                if let target = activePicker {
+                    wheelPickerOverlay(for: target)
+                        .zIndex(5)
+                }
+            }
         }
-        cur.setDate(cur.getDate() + 1);
-      }
-
-      if (selectedCategory !== '全部') {
-        entries = entries.filter(e => e.category === selectedCategory);
-      }
-      entries.sort((a, b) => b.date - a.date);
-
-      const listEl = document.getElementById('queryList');
-      if (entries.length === 0) {
-        listEl.innerHTML = '<div class="empty-msg">此區間與分類查無紀錄</div>';
-        return;
-      }
-      const startNum = 1210;
-      listEl.innerHTML = entries.map((e, i) => `
-        <div class="log-item">
-          <div class="log-title">${Math.max(1, startNum - i)}. ${e.title}</div>
-          <div class="log-meta">時間：${formatLogDate(e.date)}</div>
-          <div class="log-meta">狀態：未上傳</div>
-        </div>
-      `).join('');
+        .onReceive(timer) { input in
+            now = input
+        }
+        .onAppear {
+            if let c1 = sampleImageColor(named: "S__31555586", xRatio: 0.5, yRatio: 0.40) {
+                sampledGreen = c1
+            }
+        }
     }
-
-    (function init() {
-      const bgImg = document.getElementById('bgImage');
-      bgImg.addEventListener('load', applyAutoSample);
-      if (bgImg.complete) applyAutoSample();
-
-      initWheelColumns();
-      updateQueryInputs();
-      updateLockTimeText();
-      updateClock();
-      setInterval(updateClock, 1000);
-      window.addEventListener('resize', updateClock);
-    })();
-  </script>
-</body>
-</html>
+    
+    // MARK: - 1. 首頁 (固定綠底，依 safeAreaInsets 動態貼合導覽列消除黑邊)
+    private var homeView: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let topHeaderHeight = max(88, geo.safeAreaInsets.top + 44)
+            
+            ZStack {
+                VStack(spacing: 0) {
+                    Color.black
+                        .frame(height: topHeaderHeight)
+                    sampledGreen
+                }
+                .ignoresSafeArea()
+                
+                ZStack {
+                    Image("S__31555586")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: w, height: h)
+                        .clipped()
+                        .offset(y: h * 0.018) // ← 整張圖片往下調一點（數字越大越往下）
+                    
+                    // 左上角選單隱形觸發區
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: w * 0.2, height: h * 0.08)
+                        .position(x: w * 0.1, y: h * 0.04)
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.25)) { showMenu = true }
+                        }
+                    
+                    // 右上角完全隱形觸發區（無底色、無邊框、按下去也沒有任何閃爍）
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: w * 0.22, height: h * 0.08)
+                        .position(x: w * 0.9, y: h * 0.04)
+                        .onTapGesture {
+                            tempPickerDate = lockDate
+                            activePicker = .lock
+                        }
+                    
+                    // 即時民國年時間覆蓋框（原本 0.470 + 0.018 = 0.488，跟著圖片往下移）
+                    Text(formatROC(now))
+                        .font(.system(size: max(20, w * 0.082), weight: .bold))
+                        .monospacedDigit()
+                        .foregroundColor(.black)
+                        .frame(width: w * 0.88)
+                        .padding(.vertical, 3)
+                        .background(sampledGreen)
+                        .position(x: w * 0.5, y: h * 0.488)
+                    
+                    // 底部「上鎖時間」純文字顯示（原本 0.888 + 0.018 = 0.906，跟著圖片往下移）
+                    Text("上鎖時間：\(formatROC(lockDate))")
+                        .font(.system(size: max(13, w * 0.049), weight: .medium))
+                        .monospacedDigit()
+                        .foregroundColor(.black)
+                        .frame(width: w * 0.88)
+                        .padding(.vertical, 3)
+                        .background(sampledGreen)
+                        .position(x: w * 0.5, y: h * 0.906)
+                }
+            }
+        }
+    }
+    
+    // MARK: - 2. 紀錄-查詢頁
+    private var queryView: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) { showMenu = true }
+                } label: {
+                    VStack(spacing: 4.5) {
+                        Capsule().frame(width: 20, height: 3.2)
+                        Capsule().frame(width: 20, height: 3.2)
+                        Capsule().frame(width: 20, height: 3.2)
+                    }
+                    .foregroundColor(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.white.opacity(0.14)))
+                    .overlay(Circle().stroke(Color.white.opacity(0.08), lineWidth: 1))
+                }
+                .buttonStyle(PlainPressStyle())
+                
+                Spacer()
+                
+                Text("紀錄-查詢")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.trailing, 40)
+                
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+            .background(Color.black.ignoresSafeArea(edges: .top))
+            
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top) {
+                    HStack(spacing: 10) {
+                        Text("分類：")
+                            .font(.system(size: 18))
+                            .foregroundColor(.black)
+                        Button {
+                            showCategorySheet = true
+                        } label: {
+                            Text(selectedCategory)
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundColor(Color(red: 20/255, green: 122/255, blue: 245/255))
+                                .frame(width: 110, height: 40)
+                                .background(Color(white: 0.95))
+                                .cornerRadius(6)
+                        }
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("iOS:26.7.3")
+                        Text("MDM:9.1")
+                    }
+                    .font(.system(size: 15))
+                    .foregroundColor(Color(red: 64/255, green: 148/255, blue: 158/255))
+                }
+                
+                Text("請輸入起迄日期查詢：")
+                    .font(.system(size: 16))
+                    .foregroundColor(.black)
+                
+                dateRow(label: "起：", date: startDate) {
+                    tempPickerDate = startDate
+                    activePicker = .start
+                }
+                
+                dateRow(label: "迄：", date: endDate) {
+                    tempPickerDate = endDate
+                    activePicker = .end
+                }
+                
+                HStack {
+                    Spacer()
+                    Button {
+                        performQuery()
+                    } label: {
+                        Text("查詢")
+                            .font(.system(size: 17))
+                            .foregroundColor(Color(red: 20/255, green: 122/255, blue: 245/255))
+                            .frame(width: 106, height: 42)
+                            .background(Color.white)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.gray.opacity(0.45), lineWidth: 1))
+                    }
+                }
+            }
+            .padding(18)
+            .background(Color.white)
+            .overlay(Divider(), alignment: .bottom)
+            
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if queryResults.isEmpty {
+                        Text("此區間與分類查無紀錄")
+                            .font(.system(size: 16))
+                            .foregroundColor(.gray)
+                            .padding(24)
+                    } else {
+                        ForEach(Array(queryResults.enumerated()), id: \.element.id) { index, entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(max(1, 1210 - index)). \(entry.title)")
+                                    .font(.system(size: 17))
+                                    .foregroundColor(Color(red: 199/255, green: 41/255, blue: 41/255))
+                                Text("時間：\(formatLogDate(entry.date))")
+                                    .font(.system(size: 16))
+                                    .monospacedDigit()
+                                    .foregroundColor(.black)
+                                Text("狀態：未上傳")
+                                    .font(.system(size: 16))
+                                    .foregroundColor(.black)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 14)
+                            .padding(.horizontal, 18)
+                            Divider()
+                        }
+                    }
+                }
+            }
+            .background(Color.white)
+        }
+        .background(Color.white.ignoresSafeArea(edges: .bottom))
+        .environment(\.colorScheme, .light)
+        .foregroundColor(.black)
+    }
+    
+    private func dateRow(label: String, date: Date, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: 17))
+                .foregroundColor(.black)
+                .frame(width: 38, alignment: .trailing)
+            Button(action: action) {
+                Text(formatSlashDate(date))
+                    .font(.system(size: 16))
+                    .monospacedDigit()
+                    .foregroundColor(.black)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 9)
+                    .padding(.horizontal, 10)
+                    .background(Color.white)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.gray.opacity(0.45), lineWidth: 1))
+            }
+        }
+    }
+    
+    // MARK: - 3. 側滑選單
+    private var sideMenuView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("國軍MDM")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(Color(white: 0.72))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 56)
+                    .padding(.bottom, 14)
+                    .padding(.horizontal, 18)
+                    .background(Color(red: 36/255, green: 59/255, blue: 77/255))
+                    .onTapGesture {
+                        currentPage = .home
+                        showMenu = false
+                    }
+                
+                menuSection("上鎖")
+                menuItem("常駐營區") { recordLockAction("上鎖：常駐營區") }
+                menuItem("出差 (WiFi)") { recordLockAction("上鎖：出差 (WiFi)") }
+                menuItem("出差 (QRCode)") { recordLockAction("上鎖：出差 (QRCode)") }
+                menuItem("近期到訪營區") { recordLockAction("上鎖：近期到訪營區") }
+                menuItem("船艦模式") { recordLockAction("上鎖：船艦模式") }
+                menuItem("任務模式") { recordLockAction("上鎖：任務模式") }
+                menuItem("轉換一般營區", disabled: true) {}
+                
+                menuSection("解鎖")
+                menuItem("定點解鎖", disabled: true) {}
+                menuItem("密碼解鎖", disabled: true) {}
+                
+                menuSection("紀錄")
+                menuItem("查詢") {
+                    currentPage = .query
+                    showMenu = false
+                }
+                menuItem("上傳 (WiFi)") {}
+                
+                menuSection("註冊與版本檢查更新")
+                menuItem("新版檢查 (WiFi)") {}
+                menuItem("新版檢查 (民網)") {}
+                menuItem("版本更新 (民網)") {}
+                menuItem("更新 MDM 設定 (WiFi)") {}
+                menuItem("註冊 (WiFi)") {}
+                
+                menuSection("設定")
+                menuItem("上鎖提醒設定") {}
+                
+                menuSection("其它")
+                menuItem("最新消息") {}
+                menuItem("手機裝置資訊") {}
+                menuItem("黑名單 APP 查詢") {}
+                menuItem("定位狀況查詢") {}
+                menuItem("船艦模式解鎖點列表") {}
+                menuItem("使用規範") {}
+                menuItem("隱私權宣告") {}
+                menuItem("安裝訊息加密軟體") {}
+                menuItem("疑難雜症") {}
+            }
+        }
+        .background(Color.white)
+    }
+    
+    private func menuSection(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 17, weight: .medium))
+            .foregroundColor(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 11)
+            .padding(.horizontal, 18)
+            .background(Color(red: 51/255, green: 74/255, blue: 94/255))
+    }
+    
+    private func menuItem(_ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(.system(size: 17))
+                    .foregroundColor(disabled ? Color(white: 0.65) : .black)
+                    .padding(.vertical, 14)
+                    .padding(.horizontal, 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+            }
+        }
+        .disabled(disabled)
+        .background(Color.white)
+    }
+    
+    // MARK: - 4. 置中分類彈窗
+    private var categoryModalView: some View {
+        ZStack {
+            Color.black.opacity(0.4)
+                .ignoresSafeArea()
+                .onTapGesture { showCategorySheet = false }
+            
+            VStack(alignment: .leading, spacing: 10) {
+                Text("提示")
+                    .font(.system(size: 20, weight: .semibold))
+                    .padding(.leading, 8)
+                Text("請選擇欲查詢類別：")
+                    .font(.system(size: 16))
+                    .foregroundColor(Color(white: 0.15))
+                    .padding(.leading, 8)
+                    .padding(.bottom, 4)
+                
+                ForEach(["全部", "上鎖", "解鎖", "提醒注意", "運作狀態"], id: \.self) { cat in
+                    Button {
+                        selectedCategory = cat
+                        showCategorySheet = false
+                    } label: {
+                        Text(cat)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundColor(.black)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                            .background(Color(white: 0.88))
+                            .cornerRadius(25)
+                    }
+                }
+                
+                Button {
+                    showCategorySheet = false
+                } label: {
+                    Text("取 消")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(.black)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(Color(white: 0.88))
+                        .cornerRadius(25)
+                }
+            }
+            .padding(.vertical, 22)
+            .padding(.horizontal, 18)
+            .frame(width: 310)
+            .background(Color(white: 0.96).opacity(0.97))
+            .cornerRadius(32)
+            .shadow(color: .black.opacity(0.22), radius: 20, y: 10)
+        }
+        .environment(\.colorScheme, .light)
+        .foregroundColor(.black)
+    }
+    
+    // MARK: - 5. iOS 原生 3D 弧形底部滾輪
+    private func wheelPickerOverlay(for target: PickerTarget) -> some View {
+        ZStack(alignment: .bottom) {
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture { activePicker = nil }
+            
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    Button("完成") {
+                        switch target {
+                        case .lock: lockDate = tempPickerDate
+                        case .start: startDate = tempPickerDate
+                        case .end: endDate = tempPickerDate
+                        }
+                        activePicker = nil
+                    }
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(.blue)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                }
+                
+                DatePicker("", selection: $tempPickerDate, displayedComponents: [.date, .hourAndMinute])
+                    .datePickerStyle(.wheel)
+                    .labelsHidden()
+                    .environment(\.locale, Locale(identifier: "zh_Hant_TW"))
+                    .environment(\.colorScheme, .light)
+                    .tint(.black)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16)
+                            .fill(Color(red: 234/255, green: 237/255, blue: 242/255))
+                            .shadow(color: .black.opacity(0.08), radius: 12)
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+            }
+        }
+    }
+    
+    // MARK: - 按壓樣式（移除系統預設縮放特效）
+    private struct PlainPressStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+        }
+    }
+    
+    // MARK: - 邏輯與格式化函式
+    private func recordLockAction(_ title: String) {
+        lockDate = Date()
+        manualLogs.append(LogEntry(category: "上鎖", title: title, date: lockDate))
+        currentPage = .home
+        showMenu = false
+    }
+    
+    private func performQuery() {
+        var entries: [LogEntry] = manualLogs.filter { $0.date >= startDate && $0.date <= endDate }
+        let cal = Calendar.current
+        var cur = cal.startOfDay(for: startDate)
+        let last = cal.startOfDay(for: endDate)
+        
+        while cur <= last {
+            let wd = cal.component(.weekday, from: cur)
+            if wd == 1 {
+                let lh = Int.random(in: 18...19)
+                let lm = Int.random(in: 5...54)
+                let ls = Int.random(in: 10...58)
+                if let lockD = cal.date(bySettingHour: lh, minute: lm, second: ls, of: cur),
+                   lockD >= startDate && lockD <= endDate {
+                    entries.append(LogEntry(category: "上鎖", title: "上鎖：常駐營區", date: lockD))
+                    let startD = lockD.addingTimeInterval(-Double.random(in: 10...24))
+                    entries.append(LogEntry(category: "運作狀態", title: "事件：MDM已啟動(狀態:未上鎖)", date: startD))
+                }
+            } else if wd == 6 {
+                if let unD = cal.date(bySettingHour: 18, minute: 45, second: 52, of: cur),
+                   unD >= startDate && unD <= endDate {
+                    entries.append(LogEntry(category: "解鎖", title: "事件：解鎖成功", date: unD))
+                    entries.append(LogEntry(category: "解鎖", title: "事件：開始解鎖 (快速)", date: unD.addingTimeInterval(-9)))
+                }
+            }
+            guard let next = cal.date(byAdding: .day, value: 1, to: cur) else { break }
+            cur = next
+        }
+        
+        if selectedCategory != "全部" {
+            entries = entries.filter { $0.category == selectedCategory }
+        }
+        queryResults = entries.sorted { $0.date > $1.date }
+    }
+    
+    private func formatROC(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .republicOfChina)
+        f.locale = Locale(identifier: "zh_Hant_TW")
+        f.dateFormat = "yyy/MM/dd HH:mm:ss"
+        return f.string(from: d)
+    }
+    
+    private func formatLogDate(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.string(from: d)
+    }
+    
+    private func formatSlashDate(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy/MM/dd HH:mm:ss"
+        return f.string(from: d)
+    }
+    
+    private func sampleImageColor(named name: String, xRatio: CGFloat, yRatio: CGFloat) -> Color? {
+        guard let uiImage = UIImage(named: name),
+              let cgImage = uiImage.cgImage else { return nil }
+        let x = Int(CGFloat(cgImage.width) * xRatio)
+        let y = Int(CGFloat(cgImage.height) * yRatio)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.draw(cgImage, in: CGRect(x: -x, y: -(cgImage.height - 1 - y), width: cgImage.width, height: cgImage.height))
+        return Color(
+            red: Double(pixel[0]) / 255.0,
+            green: Double(pixel[1]) / 255.0,
+            blue: Double(pixel[2]) / 255.0
+        )
+    }
+}
