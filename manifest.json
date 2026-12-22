@@ -1,0 +1,9 @@
+{
+  "name": "國軍 MDM",
+  "short_name": "國軍MDM",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "orientation": "portrait"
+}
